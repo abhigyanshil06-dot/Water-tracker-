@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Water tracker</title>
+<meta name="claude:search" content="A water drum supply tracker with tabs for home, drum delivery and drum collection. Record dated entries, payments and dues per customer, delete wrong entries and save a bill as a picture.">
+<style>
+:root{color-scheme:light;--bg:#eef5f8;--card:#fff;--ink:#102a3a;--mute:#54707f;--line:#9db8c6;--blue:#0b6e99;--on:#fff;--red:#b3261e;box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--bg:#0d1b24;--card:#152834;--ink:#e6f1f6;--mute:#9bb5c3;--line:#3d5a6b;--blue:#59b8e0;--on:#08202c;--red:#ff9a91}}
+:root[data-theme=dark]{color-scheme:dark;--bg:#0d1b24;--card:#152834;--ink:#e6f1f6;--mute:#9bb5c3;--line:#3d5a6b;--blue:#59b8e0;--on:#08202c;--red:#ff9a91}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 system-ui,sans-serif}
+main{max-width:430px;margin:auto;padding:14px}
+h1{text-align:center;color:var(--blue);font-size:34px;margin:6px 0 12px}
+nav{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+label{display:block;font-size:14px;color:var(--mute);margin-top:10px}
+input{display:block;width:100%;min-width:0;margin-top:3px;padding:11px;font:inherit;color:var(--ink);background:var(--card);border:2px solid var(--line);border-radius:8px}
+button{width:100%;padding:12px 6px;margin-top:8px;font:600 15px system-ui,sans-serif;border:2px solid var(--blue);border-radius:8px;background:var(--card);color:var(--blue);cursor:pointer}
+button.on{background:var(--blue);color:var(--on)}
+button.box{border-color:var(--line);color:var(--ink);font-weight:400}
+.box b{display:block;font-size:26px}
+.row{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px;margin-top:8px;font-size:14px}
+.del{border-color:var(--red);color:var(--red)}
+#msg{color:var(--red);min-height:22px;margin:8px 0}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+<h1>Water tracker</h1>
+<nav><button data-tab="home">Home</button><button data-tab="collect">Business</button></nav>
+<p id="msg" aria-live="polite"></p>
+<div id="who"><label>Customer name<input id="name" list="names" autocomplete="off"></label><datalist id="names"></datalist></div>
+
+<section id="home">
+<div class="two"><button class="box">Total due<b id="due"></b></button><button class="box">Drums pending<b id="pend"></b></button></div>
+<div id="editor" hidden>
+<div class="two"><label>Set due (₹)<input id="eDue" type="number"></label><label>Set drums pending<input id="ePend" type="number" min="0"></label></div>
+<button id="eSave" class="on">Save changes</button><button id="clear" class="del">Clear due and drums</button>
+</div>
+<p id="today"></p>
+<button id="hist">History</button><button id="bill">Download bill</button>
+</section>
+
+<section id="form" hidden>
+<p id="now"></p>
+<div class="two">
+<label><span id="dl"></span><input id="drums" type="number" inputmode="numeric" min="0"></label>
+<label id="fl">Full drums given<input id="filled" type="number" inputmode="numeric" min="0"></label>
+<label>Date<input id="date" type="date"></label>
+<label id="pl">Price per drum (₹)<input id="price" type="number" inputmode="decimal" min="0"></label>
+<label>Paid now (₹)<input id="paid" type="number" inputmode="decimal" min="0"></label>
+</div>
+<label>Description<input id="memo" maxlength="70" placeholder="e.g. needs to pay 60, or nothing to pay"></label>
+<button id="save" class="on">Save entry</button>
+</section>
+
+<section id="list" hidden></section>
+<section id="one" hidden>
+<button id="back">Back to all customers</button>
+<h2 id="title"></h2>
+<div id="rows"></div>
+<button id="full" class="on">Download history picture</button>
+<button id="wipe" class="del">Delete this customer's full history</button>
+</section>
+</main>
+<script>
+const $=i=>document.getElementById(i);
+const KEY='waterTrackerV3';
+let data={},tab='home',cur='';
+try{data=JSON.parse(localStorage.getItem(KEY))||{}}catch(e){}
+const say=t=>$('msg').textContent=t;
+const keep=()=>{try{localStorage.setItem(KEY,JSON.stringify(data));return true}catch(e){say('Could not store this on the phone.');return false}};
+const key=n=>'c:'+n.trim().replace(/\s+/g,' ').toLowerCase();
+const found=()=>data[key($('name').value)];
+const round=n=>Math.round(n*100)/100;
+const rs=n=>'₹'+round(n).toLocaleString('en-IN');
+const iso=()=>{const d=new Date();d.setMinutes(d.getMinutes()-d.getTimezoneOffset());return d.toISOString().slice(0,10)};
+const nice=d=>new Date(d+'T12:00').toLocaleDateString('en-IN',{day:'numeric',month:'short',year:'numeric'});
+const owe=e=>e.type==='edit'?e.money:(e.type==='give'||e.byEmpty?e.drums:e.full||0)*e.price+(e.pdue||0)-(e.ppaid||0)-e.paid;
+const move=e=>e.type==='collect'?(e.full||0)-e.drums:e.drums;
+const due=c=>round(c.entries.reduce((s,e)=>s+owe(e),0));
+const pend=c=>c.entries.reduce((s,e)=>s+move(e),0);
+const sorted=c=>[...c.entries].sort((a,b)=>a.date.localeCompare(b.date)||a.id-b.id);
+const text=e=>e.type==='edit'?`Edited: due changed by ${rs(e.money)}, drums by ${e.drums}`:
+  (e.type==='give'?`${e.old?'Previous drums':'Delivered'} ${e.drums}`+(e.price?` at ${rs(e.price)}`:''):`Collected ${e.drums} empty`+(e.byEmpty?` at ${rs(e.price)}`:'')+(e.full?`, gave ${e.full} full`:''))+`, paid ${rs(e.paid)}`+(e.pdue?`, previous due ${rs(e.pdue)}`:'')+(e.ppaid?`, previous paid ${rs(e.ppaid)}`:'');
+const node=(tag,t,cls='')=>{const x=document.createElement(tag);x.textContent=t;x.className=cls;return x};
+function twice(b,fn){let armed;const label=b.textContent;b.onclick=()=>{if(armed){armed=false;b.textContent=label;return fn()}armed=true;b.textContent='Tap again to confirm';setTimeout(()=>{armed=false;b.textContent=label},3000)}}
+
+function draw(){
+  const c=found();
+  $('due').textContent=rs(c?due(c):0);
+  $('pend').textContent=c?pend(c):0;
+  $('now').textContent=c?`${c.name} now: due ${rs(due(c))}, drums pending ${pend(c)}`:'';
+  const t=Object.values(data).flatMap(c=>c.entries).filter(e=>e.date===iso());
+  const sum=k=>t.filter(e=>e.type===k).reduce((s,e)=>s+e.drums,0);
+  $('today').textContent=`Today: ${sum('give')+t.reduce((s,e)=>s+(e.full||0),0)} drums delivered, ${sum('collect')} collected.`;
+  $('names').replaceChildren(...Object.values(data).map(c=>new Option(c.name)));
+}
+function show(id){
+  ['home','form','list','one'].forEach(s=>$(s).hidden=s!==id);
+  $('who').hidden=id==='list'||id==='one';
+  say('');scrollTo(0,0);draw();
+}
+function go(t){
+  tab=t;
+  document.querySelectorAll('nav button').forEach(b=>b.className=b.dataset.tab===t?'on':'');
+  ['name','drums','filled','price','paid','memo'].forEach(i=>$(i).value='');
+  $('date').value=iso();$('editor').hidden=true;
+  $('dl').textContent=t==='give'?'Drums delivered':t==='old'?'Previous drums given':'Empty drums collected';
+  $('paid').parentNode.firstChild.textContent=t==='old'?'Already paid for these (₹)':'Paid now (₹)';
+  $('fl').hidden=t!=='collect';
+  $('pl').hidden=$('paid').parentNode.hidden=t==='give';
+  show(t==='home'?'home':'form');
+}
+document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>go(b.dataset.tab));
+$('name').oninput=()=>{
+  $('editor').hidden=true;say('');draw();
+};
+function add(name,e){
+  const c=data[key(name)]||(data[key(name)]={name:name.trim().replace(/\s+/g,' '),entries:[]});
+  c.entries.push({id:Date.now(),...e});
+  return keep();
+}
+$('save').onclick=()=>{
+  const name=$('name').value,c=found(),date=$('date').value;
+  const [drums,filled,price,paid]=['drums','filled','price','paid'].map(i=>Number($(i).value));
+  if(!name.trim())return say('Enter the customer name.');
+  if(!date)return say('Choose the date.');
+  if(!Number.isInteger(drums)||!Number.isInteger(filled)||[drums,filled,price,paid].some(n=>n<0))return say('Use numbers of 0 or more, and whole drums.');
+  if(!(drums||paid||(tab==='collect'?filled:0)||$('memo').value.trim()))return say('Nothing to save yet.');
+  if(tab==='old'&&drums&&!price)return say('Enter the price per drum.');
+  if(tab==='collect'&&drums>(c?pend(c):0)+filled)return say('Collected is more than this customer has. For older drums, first save them as Full drums given with 0 collected.');
+  if(!add(name,{type:tab==='collect'?'collect':'give',old:tab==='old',date,drums,full:(tab==='collect'?filled:0),price:tab==='give'?0:price,paid:tab==='give'?0:paid,byEmpty:tab==='collect',memo:$('memo').value.trim()}))return;
+  const free=tab==='collect'&&drums&&!price;
+  go(tab);say('Saved for '+name.trim()+'.'+(free?' No charge added, price was empty.':''));
+};
+document.querySelectorAll('button.box').forEach(b=>b.onclick=()=>{
+  const c=found();
+  if(!c)return say('Type a saved customer name first.');
+  $('eDue').value=due(c);$('ePend').value=pend(c);$('editor').hidden=false;
+});
+function adjust(d,p){
+  const c=found();
+  add(c.name,{type:'edit',date:iso(),money:round(d-due(c)),drums:p-pend(c)});
+  $('editor').hidden=true;draw();say('Updated.');
+}
+$('eSave').onclick=()=>{
+  const d=$('eDue').value,p=Number($('ePend').value);
+  if(d===''||$('ePend').value===''||p<0||!Number.isInteger(p))return say('Fill both boxes correctly.');
+  adjust(Number(d),p);
+};
+twice($('clear'),()=>adjust(0,0));
+function list(){
+  const all=Object.entries(data);
+  $('list').replaceChildren(...(all.length?all.map(([k,c])=>{
+    const b=node('button',`${c.name}: due ${rs(due(c))}, drums ${pend(c)}`);
+    b.onclick=()=>{cur=k;one()};return b;
+  }):[node('p','No customers yet.')]));
+  show('list');
+}
+function one(){
+  const c=data[cur];
+  $('title').textContent=`${c.name}: due ${rs(due(c))}, drums pending ${pend(c)}`;
+  $('rows').replaceChildren(...sorted(c).reverse().map(e=>{
+    const d=node('div','','row'),b=node('button','Delete this entry','del');
+    d.append(node('strong',nice(e.date)),node('div',text(e)),node('div',e.memo?'Note: '+e.memo:''),b);
+    twice(b,()=>{c.entries=c.entries.filter(x=>x!==e);if(!c.entries.length){delete data[cur];keep();return list()}keep();one()});
+    return d;
+  }));
+  show('one');
+}
+twice($('wipe'),()=>{delete data[cur];keep();list()});
+async function picture(c,entries){
+  const cv=document.createElement('canvas');cv.width=720;cv.height=230+entries.length*130;
+  const x=cv.getContext('2d');
+  const put=(t,y,size,col='#102a3a')=>{x.font=size+'px sans-serif';x.fillStyle=col;x.fillText(t,36,y,648)};
+  x.fillStyle='#fff';x.fillRect(0,0,720,cv.height);
+  put('Water supply bill',60,36,'#0b6e99');put('Customer: '+c.name,104,26);
+  entries.forEach((e,i)=>{put(nice(e.date),160+i*130,24);put(text(e),194+i*130,21);if(e.memo)put('Note: '+e.memo,226+i*130,21)});
+  put('Total due: '+rs(due(c)),cv.height-60,32,'#b3261e');put('Drums pending: '+pend(c),cv.height-22,24);
+  const filename='water-bill-'+iso()+'.png';
+  const blob=await new Promise(r=>cv.toBlob(r,'image/png'));
+  try{
+    if(window.claude){
+      const dl=await window.claude.use('downloads');
+      if(!dl)return say('Saving is not available in this view.');
+      await dl.save({filename,data:blob});
+    }else{
+      const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=filename;a.click();
+    }
+  }catch(e){say('The picture was not saved. Try again.')}
+}
+$('bill').onclick=()=>{const c=found();if(!c)return say('Type a saved customer name first.');picture(c,sorted(c).slice(-1))};
+$('full').onclick=()=>picture(data[cur],sorted(data[cur]));
+$('hist').onclick=list;
+$('back').onclick=list;
+go('home');
+</script>
+</body>
+</html>
